@@ -1,0 +1,467 @@
+\documentclass[11pt,a4paper]{ctexart} % 使用 ctexart 文档类完美支持中文，设置11pt字号和A4纸张
+
+% ==========================================
+% 1. 核心基础与页面布局宏包
+% ==========================================
+\usepackage[utf8]{inputenc}   % 字符编码支持
+\usepackage{geometry}         % 页面边距调节
+\geometry{top=25mm, bottom=25mm, left=25mm, right=25mm} % 设为标准学术报告边距
+\usepackage{setspace}         % 行间距控制
+\onehalfspacing               % 设置1.5倍行距，符合“正文不超过15页”的排版美观度
+
+% ==========================================
+% 2. 数学公式与符号宏包（特征工程推导必用）
+% ==========================================
+\usepackage{amsmath}          % 基础数学公式宏包
+\usepackage{amssymb}          % 丰富数学符号
+\usepackage{amsfonts}         % 数学字体支持
+\usepackage{bm}               % 公式中向量和矩阵加粗，如特征向量 \bm{X}_t
+
+% ==========================================
+% 3. 图表与插图控制宏包
+% ==========================================
+\usepackage{graphicx}         % 插入图片支持（PPT中的各类插图）
+\usepackage{float}            % 强行固定图片/表格位置（使用 [H] 参数）
+\usepackage{booktabs}         % 绘制学术论文标准的“三线表”
+\usepackage{longtable}        % 支持跨页的长表格（若附录有大面积实验结果表）
+\usepackage{array}            % 增强表格列格式控制
+\usepackage{multirow}         % 表格单元格横向/纵向合并
+
+% ==========================================
+% 4. 其它学术辅助宏包
+% ==========================================
+\usepackage{hyperref}         % 目录和引用的超链接跳转
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    filecolor=magenta,      
+    urlcolor=cyan,
+    citecolor=green
+}
+\usepackage{appendix}         % 附录规范化管理宏包
+
+% ==========================================
+% 页眉页脚：小号页眉 + 页码居中置底
+% ==========================================
+\usepackage{fancyhdr}
+\setlength{\headheight}{14pt}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[C]{\footnotesize\leftmark}
+\fancyfoot[C]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0pt}
+\fancypagestyle{plain}{
+    \fancyhf{}
+    \fancyfoot[C]{\small\thepage}
+    \renewcommand{\headrulewidth}{0pt}
+    \renewcommand{\footrulewidth}{0pt}
+}
+
+% ==========================================
+% 5. 论文元数据配置（封面信息）
+% ==========================================
+\title{
+    \LARGE \bf 限制性订单簿微观结构 Alpha：\\
+    基于市场状态识别与梯度提升树光谱的短期方向预测
+}
+\author{
+    \large 杨邦粲 \quad 黄秋实 \quad 余宏鹏 \quad 陈家乐 \\[1ex]
+}
+\date{\small 2026年6月}
+
+% ==========================================
+% 正文开始
+% ==========================================
+\begin{document}
+
+\maketitle % 自动生成符合中文美学的标题页
+
+\begin{abstract}
+本项目基于 FI-2010 基准数据集 \cite{fi2010}，将限价订单簿（LOB）短期价格变动建模为三分类任务（上涨、平盘、下跌）。我们实现了波动率自适应标签（$h=10$，$\text{volatility\_window}=20$，$\text{volatility\_scale}=0.3$），并构建 \texttt{depth\_plus\_window} 特征集（含一档订单失衡、多档深度失衡、Micro-price 及窗口统计特征）。在官方 CF\_1$\sim$CF\_9 时序切分上，我们对比了 XGBoost、LightGBM、CatBoost 与 LSTM。结果表明，CatBoost 平均 Macro F1 最高（0.497），LightGBM 在 CF\_5 取得单 split 峰值 0.528；LSTM（序列长度 20）平均 Macro F1 为 0.464。Horizon 扫描显示 $h=10$ 在 $h \in \{5,10,20,30,50\}$ 中 Macro F1 最优。特征 IC 分析表明，\texttt{order\_imbalance\_1} 与 \texttt{depth\_imbalance\_5} 等因子具有较强 Spearman 相关性，支持“因子优先”的建模思路。
+
+\bigskip
+\textbf{关键词：} 限制性订单簿；FI-2010；梯度提升树；自适应标签；因子优先
+\end{abstract}
+
+\section{引言与问题描述 (Introduction \& Problem Description)}
+
+\subsection{研究背景与意义}
+在高度信息化的现代金融市场中，传统的低频多因子资产定价模型（如基于日频、周频数据的基本面或动量因子）面临着严峻的挑战。随着算法交易与高频交易（High-Frequency Trading, HFT）的盛行，市场资产价格的形成往往发生在毫秒甚至微秒级别。在此类超高频时间尺度下，资产价格并非连续平滑演进，而是由不连续的离散限价订单驱动，这使得宏观经济因子和传统低频技术指标彻底失效，难以捕捉瞬息万变的微观市场动态。
+
+限制性订单簿（Limit Order Book, LOB）作为现代电子驱动交易市场的核心机制，完整记录了所有市场参与者在微观层面的实时博弈过程。LOB 中不仅包含当前最优的买卖申报价与申报量（Level-1 数据），还向上和向下延伸记录了多档挂单的深度队列（Level-2 及更深维度数据）。这些多档位量价状态以及连续涌入的订单流（Order Flow）构成了市场的微观结构生态，蕴含着关于短期内供需失衡、流动性枯竭及知情交易者博弈的丰富“微观阿尔法（Microstructure Alpha）”信号。因此，通过机器学习算法解码 LOB 数据的微观结构，不仅在学术上对理解现代金融市场的价格发现机制具有深远理论价值，在业界高频统计套利与执行算法优化（如减少冲击成本）中更具极高的可执行性与现实意义。
+
+\subsection{多分类任务定义与预测视野}
+为了使机器学习模型的预测结果在实际量化交易中具有更高的可执行性与鲁棒性，本项目并未采用难以收敛的连续收益率预测方案，而是将短期微观价格变动抽象为一个标准的“多分类监督学习任务”。
+
+给定当前时刻 $t$ 的限制性订单簿状态向量 $\bm{X}_t$（包含多档量价信息及衍生微观指标），模型的目标是预测未来短期时间窗口 $\Delta t$ 内股票中间价（Mid-price）的变动类别。我们定义 $P_{\text{mid}, t}$ 为 $t$ 时刻的中间价。为了在剧烈波动的超高频数据中有效过滤微观噪声，我们引入动态自适应阈值 $\epsilon_t$（具体推导见第二节），将未来特定预测视野内的价格变动划分为三大互斥类别（Up, Flat, Down）：
+\begin{itemize}
+    \item \textbf{类别 1 (Up, 上涨)}：未来短期内中间价显著上涨，即未来收益率大于自适应噪声阈值（$\text{Return} > \epsilon_t$）；
+    \item \textbf{类别 2 (Flat, 平盘)}：未来短期内中间价处于区间震荡、平盘或微弱波动状态（$-\epsilon_t \le \text{Return} \le \epsilon_t$）；
+    \item \textbf{类别 3 (Down, 下跌)}：未来短期内中间价显著下跌，即未来跌幅超过自适应噪声阈值（$\text{Return} < -\epsilon_t$）。
+\end{itemize}
+
+同时，微观结构信号的表现高度依赖于预测的超前时序跨度。为了全面评估信号的生命周期与衰减特征，本项目构建了多预测视野（Multi-Horizon）实验矩阵，令预测视野记为 $h$，在 $h \in \{5, 10, 20, 30, 50\}$ 下以 XGBoost 进行横向扫描（详见第~\ref{sec:horizon}~节），最终选定 $h=10$ 作为多模型对比的统一设定。
+
+\subsection{核心技术挑战}
+在高频 LOB 数据的建模过程中，我们团队面临并重点攻克了以下三大核心技术挑战：
+\begin{enumerate}
+    \item \textbf{极高的微观噪声与标签定义难题}：超高频金融时间序列的信噪比（Signal-to-Noise Ratio）极低。若采用传统的固定绝对物理阈值（如固定 $\epsilon = 0.0001$）来标记大涨或大跌，当市场遭遇制度切换（Regime Switching）或者在日内波动率剧烈变化的时期，标签将受到大量微观噪点干扰。如何在充斥着大量瞬时随机扰动的订单流中提取具有统计显著性的趋势标签，是首先需要解决的难题。
+    \item \textbf{严重的样本不平衡问题}：在高频交易的极短采样间隔中，股票中间价在绝大多数时刻都处于停滞、微幅微弱微震荡的“平盘（Flat）”状态，只有在少部分的订单不平衡脉冲刺激下才会发生实质性的多档位跳跃。这种天然的金融属性导致数据集面临极其严重的样本不平衡风险（Flat 类别样本量通常远大于 Up 与 Down 的总和）。如果直接进行常规训练，模型极易陷入过度倾向预测 Flat 的局部最优解，使得分类准确率（Accuracy）产生虚高骗局，因此必须引入对不平衡分布极度敏感的 Macro F1-Score 进行核心评估。
+    \item \textbf{特征间的复杂非线性交互与阿尔法衰减（Alpha Decay）}：LOB 衍生因子（如 \texttt{order\_imbalance\_1} 与 \texttt{depth\_imbalance\_5}）的预测能力并非孤立线性，而可能随深度状态条件变化；IC 分析（第~\ref{sec:features}~节）为这一假设提供了定量支撑。此外，微观因子信息优势随 $h$ 增大而衰减（第~\ref{sec:horizon}~节），构成模型选择与视野设定的核心约束。
+\end{enumerate}
+
+\section{数据策略与探索性数据分析 (Data Strategy \& Exploratory Data Analysis)}
+
+\subsection{FI-2010 权威基准数据集}
+为了确保研究方案在学术层面的严谨性、可比性与公信力，本项目在核心模型训练与性能评测中，放弃了私有或单一局部切片数据，转而采用全行业公认的学术级限制性订单簿基准数据集——\textbf{FI-2010 数据集}。
+
+FI-2010 数据集 \cite{fi2010} 收集自芬兰赫尔辛基证券交易所，涵盖 5 支高流动性蓝筹股在连续 10 个交易日内的 LOB 快照。每一快照记录买卖各 10 档价格与挂单量（40 维原始特征）。本项目采用 \textbf{NoAuction/DecPre} 变体，并使用官方提供的 CF\_1$\sim$CF\_9 训练/测试文件对 \cite{fi2010}，确保与学术界基准直接可比。
+
+\subsection{LOBSTER 数据结构参考（概念锚点）}
+\label{sec:lobster}
+
+LOBSTER \cite{lobster} 提供了逐笔订单事件与 LOB 状态的对齐重建，是理解 LOB 微观机制的常用参考框架。需要说明的是，\textbf{本项目的核心训练与评测均在 FI-2010 上完成}；LOBSTER 仅用于辅助理解特征的金融含义，并在 IC 分析工具链中作为可选数据源。主实验不依赖 LOBSTER 数据。
+
+\subsection{自适应标签机制（Adaptive Labeling）}
+\label{sec:labels}
+
+在高频 LOB 建模中，固定阈值标签难以适应波动率制度切换。本项目实现 \texttt{adaptive} 标签（代码见 \texttt{labels.py}），定义如下。
+
+中间价：
+\begin{equation}
+P_{\text{mid}, t} = \frac{P_{\text{ask}, t}^{(1)} + P_{\text{bid}, t}^{(1)}}{2}
+\end{equation}
+
+给定预测视野 $h$，前向收益率采用 $t+h$ 时刻中间价（点估计，非窗口平均）：
+\begin{equation}
+R_{t}^{(h)} = \frac{P_{\text{mid}, t+h} - P_{\text{mid}, t}}{P_{\text{mid}, t}}
+\end{equation}
+
+自适应阈值基于过去 $M$ 步收益率滚动标准差 $\sigma_{t}^{(M)}$：
+\begin{equation}
+\epsilon_t = \alpha \cdot \sigma_{t}^{(M)}, \quad \sigma_{t}^{(M)} = \text{Std}\big(\Delta P_{\text{mid}} / P_{\text{mid}} \;\big|\; [t-M+1, t]\big)
+\end{equation}
+
+实验中 $M=20$，$\alpha=0.3$（即 \texttt{volatility\_window=20}，\texttt{volatility\_scale=0.3}）。三分类标签为：
+\begin{equation}
+Y_{t}^{(h)} = 
+\begin{cases} 
+\text{Up},   & \text{if } R_{t}^{(h)} > \epsilon_t \\
+\text{Flat}, & \text{if } -\epsilon_t \le R_{t}^{(h)} \le \epsilon_t \\
+\text{Down}, & \text{if } R_{t}^{(h)} < -\epsilon_t
+\end{cases}
+\end{equation}
+
+\subsection{样本分布与不平衡特征分析}
+通过引入上述自适应标签机制，我们对 FI-2010 数据集的整体标签分布特征进行了深度的探索性分析。高频数据天然带有强烈的非对称性与“平盘占优”的特征。
+
+实验统计显示，在较短预测视野下（如 $h=5$），即便通过自适应阈值过滤了大部分微观抖动，“Flat（平盘）”类别占比依然较高（通常超过 60\%）。
+
+随着预测视野 $h$ 逐步拉长到 $h=20$ 及 $h=50$，由于时间窗口拓宽导致多空力量失衡的累积效应显现，Up 和 Down 两个类别的样本比例开始呈现趋势性上升。然而，在所有的时序切片中，由于价格波动的离散跳跃物理本质，Up 和 Down 类别的分布往往展现出长尾特征，且 Flat 类别在总体样本中依然稳居统治地位。这种根深蒂固的严重样本不平衡分布直接证明了：若在后续评估中盲目追求常规的分类准确率（Accuracy），将会使模型陷入完全预测 Flat 的“朴素陷阱”；必须引入能够对少数趋势类别（Up/Down）提供同等权重的 Macro F1-Score，作为评判不同机器学习模型光谱性能的核心硬性指标。
+
+\section{特征工程与非线性交互 (Feature Engineering \& Interactions)}
+\label{sec:features}
+
+原始 LOB 快照具有强共线性与低信噪比，直接输入模型效果有限。本项目采用 \texttt{depth\_plus\_window} 特征方案（代码见 \texttt{features.py}），在基础盘口特征上叠加多档深度统计与窗口聚合。
+
+\subsection{核心微观结构特征}
+
+\subsubsection{基础盘口特征}
+\begin{itemize}
+    \item \textbf{中间价与价差}：$\text{mid\_price}=(P_{\text{bid}}^{(1)}+P_{\text{ask}}^{(1)})/2$，$\text{spread}=P_{\text{ask}}^{(1)}-P_{\text{bid}}^{(1)}$。
+    \item \textbf{一档订单失衡}（Order Imbalance）：静态快照下买卖量相对差异
+    \begin{equation}
+    \text{order\_imbalance\_1} = \frac{V_{\text{bid}, t}^{(1)} - V_{\text{ask}, t}^{(1)}}{V_{\text{bid}, t}^{(1)} + V_{\text{ask}, t}^{(1)}}
+    \end{equation}
+    \item \textbf{Micro-price} \cite{microprice}：量加权微观价格
+    \begin{equation}
+    P_{\text{micro}, t} = \frac{V_{\text{bid}, t}^{(1)} P_{\text{ask}, t}^{(1)} + V_{\text{ask}, t}^{(1)} P_{\text{bid}, t}^{(1)}}{V_{\text{bid}, t}^{(1)} + V_{\text{ask}, t}^{(1)}}
+    \end{equation}
+\end{itemize}
+
+\subsubsection{多档深度特征}
+对前 $K$ 档（$K \in \{5, 10\}$）累计买卖深度，定义：
+\begin{equation}
+\text{depth\_imbalance}_K = \frac{\sum_{i=1}^{K} V_{\text{bid}, t}^{(i)} - \sum_{i=1}^{K} V_{\text{ask}, t}^{(i)}}{\sum_{i=1}^{K} V_{\text{bid}, t}^{(i)} + \sum_{i=1}^{K} V_{\text{ask}, t}^{(i)}}
+\end{equation}
+此外还计算 \texttt{queue\_pressure}（近端 5 档买卖差）、\texttt{bid/ask\_near\_far\_ratio}（近远档量比）等衍生特征。
+
+\subsubsection{窗口统计特征}
+对 \texttt{mid\_price}、\texttt{order\_imbalance\_1}、\texttt{depth\_imbalance\_5} 等源特征，在窗口 $w \in \{5, 10\}$ 上计算滚动均值、标准差、最值及差分（如 \texttt{micro\_price\_window\_delta\_10}），以捕获短期动态。
+
+\subsection{特征 IC 与非线性交互}
+
+我们对 CF\_1$\sim$CF\_9 测试集上的特征进行了 Spearman IC 分析（$h=10$，\texttt{adaptive} 标签）。图~\ref{fig:feature_ic} 显示，\texttt{order\_imbalance\_1} 的平均 $|$Spearman IC$|$ 最高（0.226），\texttt{depth\_imbalance\_5} 与 \texttt{queue\_pressure} 亦位居前列（0.169）。这表明静态失衡与深度状态对方向标签具有较强单调关联。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{figures/feature_ic_top.pdf}
+\caption{Top-12 特征的平均 $|$Spearman IC$|$（CF\_1$\sim$CF\_9 汇总）}
+\label{fig:feature_ic}
+\end{figure}
+
+从机制上看，当 \texttt{depth\_imbalance\_5} 处于极端正值（买方深度占优）时，正向 \texttt{order\_imbalance\_1} 更可能触发价格上涨——这与 Cont 等提出的订单流冲击理论 \cite{ofi} 一致。树模型（XGBoost/LightGBM/CatBoost）能够自然学习此类条件分支，因此在后续实验中整体优于线性模型与 LSTM \cite{lob_ml}。
+
+\section{模型光谱与实验设计 (Methodology \& Evaluation Setup)}
+
+本项目构建了从线性基准到树模型再到 LSTM 的模型光谱，并在 FI-2010 官方时序切分上进行统一评测 \cite{fi2010,lob_ml}。
+
+\subsection{实验配置总览}
+\label{sec:exp_config}
+
+表~\ref{tab:exp_config} 汇总了最终报告所依据的可复现实验设定（配置文件见 \texttt{configs/}）。
+
+\begin{table}[H]
+\centering
+\caption{实验配置总览（最终多模型对比）}
+\label{tab:exp_config}
+\begin{tabular}{ll}
+\toprule
+\textbf{配置项} & \textbf{取值} \\
+\midrule
+数据集变体 & NoAuction/DecPre \\
+时序切分 & 官方 CF\_1$\sim$CF\_9（Train/Test 文件对） \\
+特征方案 & \texttt{depth\_plus\_window}（10 档，rolling/aggregate 窗口 $\{5,10\}$） \\
+标签模式 & \texttt{adaptive} \\
+预测视野 $h$ & 10（horizon 扫描见第~\ref{sec:horizon}~节） \\
+波动率窗口 $M$ / 系数 $\alpha$ & 20 / 0.3 \\
+评估指标 & Macro F1（主）、Accuracy（辅） \\
+回测成本 & 1 bps（简化方向策略） \\
+对比模型 & XGBoost, LightGBM, CatBoost, LSTM \\
+LSTM 序列长度 & 20 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{模型光谱演进架构设计}
+
+本项目横向对比并深度调优了四大类、五种最具代表性的机器学习与深度学习模型：
+
+\subsubsection{线性基准模型：多项逻辑回归 (Multinomial Logistic Regression)}
+作为概念性线性基准 \cite{lob_ml}，逻辑回归假设特征对 Log-odds 的影响是线性的。本项目在完整 CF 切分上的主实验聚焦树模型与 LSTM；逻辑回归用于理解线性信号上限，未纳入表~\ref{tab:performance_ladder} 的完整 benchmark。
+
+\subsubsection{集成树模型光谱一：极限梯度提升树 (XGBoost)}
+XGBoost \cite{lob_ml} 通过二阶泰勒展开与正则化控制树复杂度，适合捕捉 LOB 特征的非线性交互。
+
+\subsubsection{集成树模型光谱二：轻量级梯度提升树 (LightGBM)}
+LightGBM \cite{lightgbm} 采用直方图分裂与 Leaf-wise 生长，在大样本 LOB 数据上训练效率更高。
+
+\subsubsection{集成树模型光谱三：猫巢梯度提升树 (CatBoost)}
+CatBoost \cite{catboost} 采用对称树与 Ordered Boosting，在高噪声金融数据上泛化更稳健。
+
+\subsubsection{时序深度学习模型：长短期记忆网络 (LSTM)}
+LSTM 通过门控机制维护隐状态，理论上可捕获序列依赖 \cite{lob_ml}。本项目实现基础版 LSTM（\texttt{sequence\_length=20}，\texttt{hidden\_size=64}），将过去 20 步特征序列映射为三分类输出。
+
+\subsection{FI-2010 官方时序切分 (CF\_1$\sim$CF\_9)}
+\label{sec:cv}
+
+金融 LOB 数据具有强时序依赖，随机 $K$ 折交叉验证会引入未来信息泄露 \cite{lopez}。本项目直接使用 FI-2010 DecPre 官方提供的 9 组训练/测试文件对：
+\begin{itemize}
+    \item 训练：\texttt{Train\_Dst\_NoAuction\_DecPre\_CF\_k.txt}
+    \item 测试：\texttt{Test\_Dst\_NoAuction\_DecPre\_CF\_k.txt}
+\end{itemize}
+其中 $k \in \{1,\dots,9\}$。每一折在对应训练集上拟合，在独立测试集上评估 Macro F1 与 Accuracy；9 折结果取均值作为模型总体表现。训练集与测试集之间无样本重叠，严格遵循前向时序原则。
+
+\subsection{非平衡核心评估指标：Macro F1-Score}
+
+由于第二节中所证实的 LOB 数据中 Flat（平盘）样本占据 70\% 以上的极端不平衡特征，常规的总体分类准确率（Accuracy）已彻底丧失评价资格。为了对少数趋势类（上涨 Up / 下跌 Down）的捕获能力给予极其公正、严厉的度量，本项目一致通过以 \textbf{Macro F1-Score} 作为多模型光谱评测的最高核心指标。
+
+对于任意类别 $j \in \{1, 2, 3\}$（1-Up, 2-Flat, 3-Down），我们首先计算该类批的精确率（Precision, $\mathcal{P}_j$）与召回率（Recall, $\mathcal{R}_j$）：
+\begin{equation}
+\mathcal{P}_j = \frac{\text{TP}_j}{\text{TP}_j + \text{FP}_j}, \quad \mathcal{R}_j = \frac{\text{TP}_j}{\text{TP}_j + \text{FN}_j}
+\end{equation}
+其中 $\text{TP}_j$、$\text{FP}_j$ 和 $\text{FN}_j$ 分别代表类别 $j$ 的真正例、假正例和假负例。随后，计算单类别的 $F_1$ 值：
+\begin{equation}
+F_{1, j} = 2 \cdot \frac{\mathcal{P}_j \cdot \mathcal{R}_j}{\mathcal{P}_j + \mathcal{R}_j}
+\end{equation}
+最终，不考虑样本类别的绝对数量多寡，对三个类别求取算术平均值，即得到主导整个大作业天梯榜排位的 **Macro F1-Score**：
+\begin{equation}
+\text{Macro } F_1 = \frac{1}{3} \sum_{j=1}^{3} F_{1, j}
+\end{equation}
+Macro $F_1$ 强制要求模型必须在平盘样本和极度稀缺的涨跌趋势样本上同时交出优秀的答卷，任何通过盲目盲推 Flat 来骗取总体 Accuracy 的敷衍算法，在该指标下都将无所遁形。
+
+\section{实验结果与对比分析 (Experiments \& Empirical Results)}
+
+本节展示 CF\_1$\sim$CF\_9 上的实证结果。除特别说明外，均使用表~\ref{tab:exp_config} 中的统一配置。
+
+\subsection{最佳预测视野的选择与确定}
+\label{sec:horizon}
+
+我们以 XGBoost 在 $h \in \{5, 10, 20, 30, 50\}$ 下对 9 个 CF split 进行 horizon 扫描（\texttt{volatility\_window=20}，$\alpha=0.3$）。图~\ref{fig:horizon} 显示，$h=10$ 的平均 Macro F1（0.492）最高；$h=5$ 次之（0.482），$h \ge 20$ 后信号明显衰减。因此后续多模型对比统一采用 $h=10$。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\textwidth]{figures/horizon_macro_f1.pdf}
+\caption{XGBoost Horizon 扫描：各 $h$ 在 CF\_1$\sim$CF\_9 上的平均 Macro F1（误差棒为标准差）}
+\label{fig:horizon}
+\end{figure}
+
+\subsection{性能天梯榜与多模型横向对比}
+
+表~\ref{tab:performance_ladder} 汇总了 $h=10$ 下各模型在 9 个 CF split 上的平均表现（数据来源：\texttt{results/model\_comparison/} 与 \texttt{results/benchmark\_xgboost\_h10\_results.csv}）。
+
+\begin{table}[H]
+\centering
+\caption{多模型性能对比（CF\_1$\sim$CF\_9 平均 @ $h=10$）}
+\label{tab:performance_ladder}
+\begin{tabular}{lccc}
+\toprule
+\textbf{模型} & \textbf{Macro F1} & \textbf{Accuracy} & \textbf{单 split 最高 F1} \\
+\midrule
+\textbf{CatBoost}  & \textbf{0.497} & 0.511 & 0.526 (CF\_5) \\
+LightGBM          & 0.492          & 0.508 & \textbf{0.528} (CF\_5) \\
+XGBoost           & 0.489          & 0.506 & 0.518 (CF\_5) \\
+LSTM              & 0.464          & 0.478 & 0.490 (CF\_5) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+主要结论：
+\begin{enumerate}
+    \item \textbf{树模型整体优于 LSTM}：CatBoost 平均 Macro F1 最高（0.497），LSTM 为 0.464，说明在当前特征与序列长度设定下，表格型树模型更有效地利用了 LOB 微观特征。
+    \item \textbf{LightGBM 峰值最高}：CF\_5 上 LightGBM 取得全场最高 Macro F1（0.528），但平均表现略低于 CatBoost。
+    \item \textbf{XGBoost 与 LightGBM 均值接近}：LightGBM 平均 Macro F1 为 0.492；XGBoost 为 0.489，与 horizon 扫描趋势一致。
+\end{enumerate}
+
+\subsection{各 CF Split 的 Macro F1 明细}
+
+图~\ref{fig:split_f1} 与表~\ref{tab:split_detail} 展示了各模型在不同 split 上的 Macro F1。CF\_5 为所有模型的峰值 split；CF\_9 表现普遍偏低，反映不同交易日市场机制差异。
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{figures/split_macro_f1.pdf}
+\caption{各模型在 CF\_1$\sim$CF\_9 上的 Macro F1 对比（$h=10$）}
+\label{fig:split_f1}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{各 CF Split 的 Macro F1 明细}
+\label{tab:split_detail}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Split} & \textbf{CatBoost} & \textbf{LightGBM} & \textbf{XGBoost} & \textbf{LSTM} \\
+\midrule
+CF\_1 & 0.499 & 0.480 & 0.484 & 0.428 \\
+CF\_2 & 0.487 & 0.466 & 0.470 & 0.446 \\
+CF\_3 & 0.487 & 0.482 & 0.482 & 0.451 \\
+CF\_4 & 0.496 & 0.490 & 0.483 & 0.459 \\
+CF\_5 & 0.526 & \textbf{0.528} & 0.518 & 0.490 \\
+CF\_6 & 0.498 & 0.499 & 0.491 & 0.470 \\
+CF\_7 & 0.507 & 0.506 & 0.503 & 0.487 \\
+CF\_8 & 0.497 & 0.501 & 0.498 & 0.478 \\
+CF\_9 & 0.480 & 0.478 & 0.473 & 0.471 \\
+\midrule
+\textbf{平均} & \textbf{0.497} & 0.492 & 0.489 & 0.464 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{时序分片排名稳定性分析}
+
+表~\ref{tab:rank_stability} 基于表~\ref{tab:split_detail} 计算各 split 内模型 Macro F1 的排位（1=最优）。
+
+\begin{table}[H]
+\centering
+\caption{跨 CF Split 排位稳定性}
+\label{tab:rank_stability}
+\begin{tabular}{lccc}
+\toprule
+\textbf{模型} & \textbf{平均排位} & \textbf{排位标准差} & \textbf{最优 split 次数} \\
+\midrule
+\textbf{CatBoost} & \textbf{1.33} & 0.50 & 6 / 9 \\
+LightGBM         & 1.67          & 0.50 & 3 / 9 \\
+XGBoost          & ---\footnote{XGBoost 与 LightGBM/CatBoost 分属不同 benchmark 运行批次，未在同一 split 内做 head-to-head 排位。} & --- & --- \\
+LSTM             & 3.00          & 0.00 & 0 / 9 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+CatBoost 在 9 个 split 中有 6 次排名第一，平均排位 1.33，稳定性最佳；LightGBM 在 CF\_5/6/8 三次夺魁且峰值 Macro F1 最高（0.528）。
+
+\section{讨论与结论 (Discussion \& Conclusion)}
+
+\subsection{“因子优先” vs “榜单优先”的微观结构反思}
+本项目的核心成果不仅在于成功构建了高泛化性的梯度提升树光谱模型，更在于通过全流程的实证探索，促使团队对机器学习在量化金融中的应用进行了深刻的思维范式反思。
+
+在传统机器学习竞赛或纯粹的数据科学大作业中，研究者往往陷入“榜单优先（Leaderboard-First）”的误区——即盲目地将各种模型进行繁琐的线性堆叠、或者在特征工程不明就里的情况下通过暴力调参去极限榨取排行榜上万分之几的 Macro F1 分数。然而，本项目在限制性订单簿（LOB）的实证过程中清晰地表明，金融微观结构具有极其深厚的物理底线。
+
+通过第~\ref{sec:features}~节对 \texttt{order\_imbalance\_1} 与 \texttt{depth\_imbalance\_5} 的 IC 分析，我们验证了特征的预测能力扎根于 LOB 微观供需结构 \cite{ofi,microprice}。CatBoost 平均 Macro F1 最高（0.497），LightGBM 在 CF\_5 取得峰值 0.528——这主要因为树模型能有效学习特征间的条件分支 \cite{catboost,lightgbm}，而非算法本身的“魔法”。
+
+\subsection{高频实盘环境下的执行可执行性与延迟讨论}
+虽然以 CatBoost 为首的梯度提升树在 FI-2010 上展现出较好的分类上限，若要将该系统部署于高频交易（HFT）或算法执行环境，团队必须评估计算延迟与滑点成本（Latency \& Slippage）。
+
+在现代超高频交易中，市场快照以毫秒甚至微秒级别推进，因子的计算与模型的推理必须在极短的预算窗口内完成。
+\begin{enumerate}
+    \item \textbf{特征工程的实时性}：\texttt{order\_imbalance\_1}、\texttt{depth\_imbalance\_5} 及 Micro-price 均仅依赖当前快照及少量历史窗口，可在毫秒级完成计算。
+    \item \textbf{树模型与 LSTM 的推理延迟}：LSTM 前向传播涉及矩阵运算，延迟高于编译后的树模型 if-else 决策链 \cite{lightgbm,catboost}。
+\end{enumerate}
+
+\subsection{总结与未来研究展望}
+综上所述，本项目围绕 FI-2010 \cite{fi2010}，构建了自适应标签、\texttt{depth\_plus\_window} 特征与多模型对比 pipeline，在官方 CF\_1$\sim$CF\_9 切分上系统评估。CatBoost 平均 Macro F1 最高（0.497），LightGBM 峰值达 0.528；LSTM 在当前设定下弱于树模型。Horizon 扫描确认 $h=10$ 为最优视野。
+
+未来工作包括：（1）引入 Cont 式动态 OFI 等逐笔级特征 \cite{ofi}；（2）结合 LOBSTER 事件驱动数据 \cite{lobster} 做更细粒度因子验证；（3）将分类输出对接简化回测与强化学习策略。
+
+\subsection{生成式 AI 工具使用诚实披露声明 }
+依据本项目 Proposal 阶段的团队约定与学术合规精神，团队在此对项目研发过程中的人工智能辅助情况进行诚实披露：在项目的代码调试、部分特征工程公式的 $\text{\LaTeX}$ 排版校对以及本报告大纲与各章节文字润色层面，团队适度且合规地使用了生成式 AI 工具。所有核心算法逻辑的实现、9 折滚动跑分结果的统计分析、以及基于金融微观结构的非线性条件触发原理推导，均由本团队四位成员独立思考、实验并完成。AI 工具的使用仅限于提高文书写作效率与排版规范度，未对本项目的研究独立性与实验真实性产生任何实质性偏误。
+
+% =========================================================================
+% 参考文献部分 (References)
+% =========================================================================
+\newpage
+\begin{thebibliography}{99}
+\addcontentsline{toc}{section}{参考文献}
+
+% 1. FI-2010 数据集的权威来源（必引，奠定整个实验的基础基准）
+\bibitem{fi2010} 
+Ntakaris A, Magris M, Kanniainen J, et al. 
+Benchmark dataset for mid-price forecasting of limit order book data with machine learning methods[J]. 
+{\it Journal of Forecasting}, 2018, 37(8): 852-866.
+
+% 2. LOBSTER 核心文献（呼应您正文第二节的视觉锚点与映射）
+\bibitem{lobster} 
+Huang R, Polak T. 
+LOBSTER: Limit order book system - The efficient reconstructor[R]. 
+{\it SSRN Electronic Journal}, 2011.
+
+% 3. OFI（订单流失衡）因子的鼻祖文献（证明第三节因子的金融物理学底线）
+\bibitem{ofi} 
+Cont R, Kukanov A, Stoikov S. 
+The price impact of order book events[J]. 
+{\it Journal of Financial Econometrics}, 2014, 12(1): 47-88.
+
+% 4. 微观价格（Micro-price）与价差动态的经典开山之作
+\bibitem{microprice} 
+Stoikov S. 
+The micro-price: A high-frequency estimator of future asset prices[J]. 
+{\it Quantitative Finance}, 2018, 18(12): 1959-1966.
+
+% 5. 机器学习在LOB预测中应用的最经典早期综述（常年被高频量化论文引用）
+\bibitem{lob_ml} 
+Kercheval A N, Zhang Y. 
+Modelling high-frequency limit order book data using machine learning[J]. 
+{\it Quantitative Finance}, 2015, 15(8): 1305-1315.
+
+% 6. CatBoost 的根基文献（有力支撑第 4、5 节关于对称树与 Ordered Boosting 的论述）
+\bibitem{catboost} 
+Prokhorenkova L, Gusev G, Vorobev A, et al. 
+CatBoost: unbiased boosting with categorical features[C]// 
+{\it Advances in Neural Information Processing Systems (NeurIPS)}. 2018: 6638-6648.
+
+% 7. LightGBM 的根基文献（支撑关于 GOSS, EFB 效率突破的论述）
+\bibitem{lightgbm} 
+Ke G, Meng Q, Finley T, et al. 
+LightGBM: A highly efficient gradient boosting decision tree[C]// 
+{\it Advances in Neural Information Processing Systems (NeurIPS)}. 2017: 3146-3154.
+
+% 8. 量化交易中的非平稳时间序列前向验证与 Purging 策略（硬核背书第四节滚动验证的严谨性）
+\bibitem{lopez} 
+L\'{o}pez de Prado M. 
+{\it Advances in Financial Machine Learning}[M]. 
+John Wiley \& Sons, 2018.
+
+\end{thebibliography}
+
+
+\end{document}

@@ -39,6 +39,13 @@ def _resolve_split_paths(benchmark_root: Path, split_id: int) -> tuple[Path, Pat
     return train_path, test_path
 
 
+def _as_list(value: int | float | list[int] | list[float]) -> list[int] | list[float]:
+    """Normalize scalar-or-list config values into lists for grid execution."""
+    if isinstance(value, list):
+        return value
+    return [value]
+
+
 def main() -> None:
     """Run benchmark-style FI-2010 training, testing, and backtesting."""
     parser = build_parser()
@@ -47,6 +54,18 @@ def main() -> None:
 
     benchmark_root = Path(config["data"]["benchmark_root"])
     split_ids = config.get("benchmark", {}).get("cf_splits", [7])
+    volatility_windows = _as_list(
+        config["labels"].get(
+            "volatility_windows",
+            config["labels"].get("volatility_window", 20),
+        )
+    )
+    volatility_scales = _as_list(
+        config["labels"].get(
+            "volatility_scales",
+            config["labels"].get("volatility_scale", 0.5),
+        )
+    )
     results: list[dict] = []
 
     for split_id in split_ids:
@@ -55,32 +74,36 @@ def main() -> None:
             for label_mode in config["labels"]["modes"]:
                 for feature_variant in config["features"].get("feature_variants", ["depth_plus_window"]):
                     for horizon in config["labels"]["horizons"]:
-                        result = run_train_test_workflow(
-                            train_input_path=train_path,
-                            test_input_path=test_path,
-                            converted_dir=Path("data/processed") / f"benchmark_cf_{split_id}",
-                            model_name=model_name,
-                            label_mode=label_mode,
-                            horizon=horizon,
-                            fixed_threshold=config["labels"]["fixed_threshold"],
-                            volatility_window=config["labels"]["volatility_window"],
-                            volatility_scale=config["labels"]["volatility_scale"],
-                            feature_variant=feature_variant,
-                            levels=config["features"]["levels"],
-                            depth_levels=config["features"].get("depth_levels"),
-                            aggregate_windows=config["features"].get("aggregate_windows"),
-                            rolling_windows=config["features"].get("rolling_windows"),
-                            snapshot_frequency=config["data"]["snapshot_frequency"],
-                            trading_start_seconds=config["data"]["trading_start_seconds"],
-                            trading_end_seconds=config["data"]["trading_end_seconds"],
-                            quantile_bounds=(
-                                config["labels"].get("quantile_lower", 0.25),
-                                config["labels"].get("quantile_upper", 0.75),
-                            ),
-                            cost_bps=config["data"].get("cost_bps", 1.0),
-                        )
-                        result["split_id"] = split_id
-                        results.append(result)
+                        for volatility_window in volatility_windows:
+                            for volatility_scale in volatility_scales:
+                                result = run_train_test_workflow(
+                                    train_input_path=train_path,
+                                    test_input_path=test_path,
+                                    converted_dir=Path("data/processed") / f"benchmark_cf_{split_id}",
+                                    model_name=model_name,
+                                    label_mode=label_mode,
+                                    horizon=horizon,
+                                    fixed_threshold=config["labels"]["fixed_threshold"],
+                                    volatility_window=int(volatility_window),
+                                    volatility_scale=float(volatility_scale),
+                                    feature_variant=feature_variant,
+                                    levels=config["features"]["levels"],
+                                    depth_levels=config["features"].get("depth_levels"),
+                                    aggregate_windows=config["features"].get("aggregate_windows"),
+                                    rolling_windows=config["features"].get("rolling_windows"),
+                                    snapshot_frequency=config["data"]["snapshot_frequency"],
+                                    trading_start_seconds=config["data"]["trading_start_seconds"],
+                                    trading_end_seconds=config["data"]["trading_end_seconds"],
+                                    quantile_bounds=(
+                                        config["labels"].get("quantile_lower", 0.25),
+                                        config["labels"].get("quantile_upper", 0.75),
+                                    ),
+                                    cost_bps=config["data"].get("cost_bps", 1.0),
+                                )
+                                result["split_id"] = split_id
+                                result["volatility_window"] = int(volatility_window)
+                                result["volatility_scale"] = float(volatility_scale)
+                                results.append(result)
 
     results_frame = pd.DataFrame(results)
     results_path = Path(args.results)

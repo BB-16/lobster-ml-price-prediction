@@ -17,6 +17,7 @@ from fi2010_ml.labels import (
     add_quantile_horizon_labels,
 )
 from fi2010_ml.pipeline import _select_feature_columns, prepare_lobster_dataset
+from fi2010_ml.sequence import build_sequence_dataset
 from fi2010_ml.train import train_model
 
 
@@ -106,6 +107,7 @@ def run_train_test_workflow(
     trading_end_seconds: float,
     quantile_bounds: tuple[float, float],
     cost_bps: float = 1.0,
+    sequence_length: int = 20,
 ) -> dict[str, float | str | int]:
     """Run explicit train/test evaluation and simplified backtest for one FI-2010 split."""
     converted_dir = Path(converted_dir)
@@ -178,16 +180,32 @@ def run_train_test_workflow(
     if train_usable.empty or test_usable.empty or train_labels.nunique() < 2 or test_labels.nunique() < 1:
         raise ValueError("Train/test split does not contain enough labeled samples for evaluation.")
 
-    train_features = train_usable[valid_feature_columns].to_numpy()
-    test_features = test_usable[valid_feature_columns].to_numpy()
-    model = train_model(model_name, train_features, train_usable["label"])
-    metrics = evaluate_classifier(model, test_features, test_usable["label"])
+    if model_name == "lstm":
+        train_features, train_labels = build_sequence_dataset(
+            train_usable[valid_feature_columns],
+            train_usable["label"],
+            sequence_length=sequence_length,
+        )
+        test_features, test_labels = build_sequence_dataset(
+            test_usable[valid_feature_columns],
+            test_usable["label"],
+            sequence_length=sequence_length,
+        )
+        model = train_model(model_name, train_features, train_labels)
+        metrics = evaluate_classifier(model, test_features, test_labels)
+        evaluation_labels = test_labels.reset_index(drop=True)
+    else:
+        train_features = train_usable[valid_feature_columns].to_numpy()
+        test_features = test_usable[valid_feature_columns].to_numpy()
+        model = train_model(model_name, train_features, train_usable["label"])
+        metrics = evaluate_classifier(model, test_features, test_usable["label"])
+        evaluation_labels = test_usable["label"]
 
     predictions = model.predict(test_features)
     normalized = normalize_predictions_for_metrics(
         getattr(model, "_model_name", model_name),
         predictions,
-        test_usable["label"],
+        evaluation_labels,
         getattr(model, "_label_mapping", None),
     )
     backtest_input = pd.DataFrame(

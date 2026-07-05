@@ -24,18 +24,15 @@ labels:
     - adaptive
   horizons:
     - 10
-    - 20
-    - 50
   fixed_threshold: 0.0005
   volatility_window: 20
-  volatility_scale: 0.5
+  volatility_scale: 0.3
   quantile_lower: 0.2
   quantile_upper: 0.8
 
 models:
   candidates:
     - xgboost
-    - random_forest
 
 benchmark:
   cf_splits:

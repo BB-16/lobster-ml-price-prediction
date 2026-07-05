@@ -18,10 +18,11 @@ venv/
 env/
 
 # Local datasets and processed data
-data/raw/
-data/raw_FI_2010/
-data/BenchmarkDatasets/
-data/processed/
+data/
+Course_data/
+
+# Large report bundles (source LaTeX and PDF kept in docs/report/)
+final_report.zip
 
 # Generated experiment outputs
 results/
@@ -39,3 +40,4 @@ results/
 
 # Optional local presentation drafts
 docs/presentation/
+docs/superpowers/
